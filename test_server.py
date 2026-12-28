@@ -1,5 +1,9 @@
 """Offline tests for server.py and tubi_scraper.py. Run with: python -m pytest"""
 
+import base64
+import hashlib
+from json import loads as parse_json
+
 import pytest
 import requests
 
@@ -14,11 +18,48 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(tubi_scraper, "COOKIES_FILE", tmp_path / "cookies.txt")
     monkeypatch.setattr(server, "_ext", {"active": False, "queue": [], "index": 0})
+    monkeypatch.setitem(tubi_scraper.AUTH, "expires", 0)
+    monkeypatch.setitem(tubi_scraper.AUTH, "ok", True)
     tubi_scraper.SESSION.cookies.clear()
-    tubi_scraper.SESSION.cookies.update({"at": "token"})
+    guest_login(monkeypatch)
     server.init_db()
     yield server.app.test_client()
     tubi_scraper.SESSION.cookies.clear()
+
+
+def answer(status=200, data=None):
+    resp = requests.Response()
+    resp.status_code = status
+    resp.json = lambda **_: data
+    return resp
+
+
+def guest_login(monkeypatch, status=200, token_reply=None):
+    """Make Tubi's account API issue the tokens guest-1, guest-2... Returns the token requests it gets."""
+    challenges, token_requests = [], []
+
+    def post(url, json=None, data=None, params=None, **k):
+        if url.endswith("/signing_key"):
+            challenges.append(json["challenge"])
+            return answer(status, {"id": "key-1", "key": base64.b64encode(b"secret").decode()})
+        token_requests.append((data, params))
+        verifier = parse_json(data)["verifier"]
+        assert challenges[-1] == base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode()
+        return answer(200, token_reply or {"access_token": f"guest-{len(token_requests)}", "expires_in": 86400})
+    monkeypatch.setattr(tubi_scraper.requests, "post", post)
+    return token_requests
+
+
+def tubi_accepts(monkeypatch, *tokens, refusal=401):
+    """Make Tubi's search API accept only these tokens. Returns the tokens it is sent."""
+    sent = []
+
+    def get(url, headers=None, **k):
+        sent.append(headers["Authorization"].split("Bearer ")[1])
+        show = {"id": 1, "type": "s", "title": "Show 1"}
+        return answer(200, {"contents": {"01": show}}) if sent[-1] in tokens else answer(refusal)
+    monkeypatch.setattr(tubi_scraper.requests, "get", get)
+    return sent
 
 
 def tubi_answers(monkeypatch, series_id=1, episodes=3, status=200, extra=()):
@@ -28,9 +69,7 @@ def tubi_answers(monkeypatch, series_id=1, episodes=3, status=200, extra=()):
          "credit_cuepoints": {"postlude": 1000 + i}}
         for i in range(episodes)
     ]
-    resp = requests.Response()
-    resp.status_code = status
-    resp.json = lambda **_: {"type": "s", "children": [{"type": "a", "id": "1", "children": children + list(extra)}]}
+    resp = answer(status, {"type": "s", "children": [{"type": "a", "id": "1", "children": children + list(extra)}]})
     monkeypatch.setattr(tubi_scraper.requests, "get", lambda *a, **k: resp)
 
 
@@ -49,6 +88,102 @@ def ids(queue):
 
 def play(client, content_id):
     return client.post("/api/channel/queue/position", json={"content_id": content_id}, **SITE)
+
+
+# ─── TUBI ACCESS ──────────────────────────────────────────────────────────────
+
+def search(client):
+    return client.get("/api/search?q=show", **SITE)
+
+
+def test_guest_token_needs_no_cookie_and_is_reused_until_it_expires(client, monkeypatch):
+    token_requests = guest_login(monkeypatch)
+    sent = tubi_accepts(monkeypatch, "guest-1", "guest-2")
+    now = tubi_scraper.time.time()
+    monkeypatch.setattr(tubi_scraper.time, "time", lambda: now)
+    assert search(client).json[0]["title"] == "Show 1"
+    now += 86400 - 301
+    search(client)
+    now += 2
+    search(client)
+    assert sent == ["guest-1", "guest-1", "guest-2"] and len(token_requests) == 2
+
+
+def test_token_request_is_signed_the_way_tubi_expects(client, monkeypatch):
+    """The expected signature comes from code whose requests the real Tubi accepted on 2026-12-28."""
+    token_requests = guest_login(monkeypatch)
+    tubi_accepts(monkeypatch, "guest-1")
+    monkeypatch.setattr(tubi_scraper.os, "urandom", bytes)
+    monkeypatch.setattr(tubi_scraper.uuid, "uuid4", lambda: "device-1")
+    monkeypatch.setattr(tubi_scraper.time, "gmtime", lambda: (2026, 12, 28, 1, 2, 3, 0, 362, 0))
+    search(client)
+    body, params = token_requests[0]
+    assert parse_json(body) == {"device_id": "device-1", "platform": "web", "id": "key-1", "verifier": "0" * 32}
+    assert params["X-Tubi-Date"] == "20261228T010203Z"
+    assert params["X-Tubi-Signature"] == "5479c25b087dd575cb54bab0a810b8388a17bccfbddb3e644849b938fcd35e4d"
+
+
+@pytest.mark.parametrize("login", [
+    {"status": 403},
+    {"token_reply": {"message": "changed"}},
+    {},    # a token is issued, but the search API refuses it
+])
+def test_pasted_cookie_is_the_backup(client, monkeypatch, login):
+    guest_login(monkeypatch, **login)
+    sent = tubi_accepts(monkeypatch, "pasted", refusal=403)
+    resp = search(client)
+    assert resp.status_code == 502 and "cookie" in resp.json["error"]
+    assert client.get("/api/auth/status", **SITE).json["authenticated"] is False
+
+    assert client.post("/api/auth/cookies", json={"cookies": "at=eyJ\u2026"}, **SITE).status_code == 400
+    client.post("/api/auth/cookies", json={"cookies": "at=pasted"}, **SITE)
+    assert client.get("/api/auth/status", **SITE).json["authenticated"] is True
+    sent.clear()
+    assert search(client).json[0]["title"] == "Show 1"
+    assert sent == (["pasted"] if login else ["guest-2", "pasted"])
+
+    tubi_accepts(monkeypatch)    # the pasted cookie expires too
+    assert search(client).status_code == 502
+    assert client.get("/api/auth/status", **SITE).json["authenticated"] is False
+
+
+def test_refused_guest_token_is_replaced_on_the_next_request(client, monkeypatch):
+    sent = tubi_accepts(monkeypatch, "guest-2")
+    assert search(client).status_code == 502
+    assert search(client).status_code == 200 and sent == ["guest-1", "guest-2"]
+    assert client.get("/api/auth/status", **SITE).json["authenticated"] is True
+
+
+@pytest.mark.parametrize("cookies", [{}, {"at": "expired"}])
+@pytest.mark.parametrize("host", ["account", "search"])
+@pytest.mark.parametrize("failure, message", [
+    (503, "503"), (429, "429"),
+    (requests.ConnectionError(), "reach Tubi"), (requests.Timeout(), "reach Tubi"),
+    (requests.exceptions.ChunkedEncodingError(), "reach Tubi"),
+])
+def test_outage_is_reported_and_does_not_ask_for_a_cookie(client, monkeypatch, cookies, host, failure, message):
+    def fail(*a, **k):
+        if isinstance(failure, int):
+            return answer(failure)
+        raise failure
+    if host == "account":
+        tubi_accepts(monkeypatch)
+        monkeypatch.setattr(tubi_scraper.requests, "post", fail)
+    else:
+        refuse = answer(401)
+        monkeypatch.setattr(tubi_scraper.requests, "get", lambda url, headers, **k:
+                            refuse if "expired" in headers["Authorization"] else fail())
+    tubi_scraper.SESSION.cookies.update(cookies)
+    resp = search(client)
+    assert resp.status_code == 502 and message in resp.json["error"]
+    assert client.get("/api/auth/status", **SITE).json["authenticated"] is True
+
+
+def test_reply_that_is_not_json_is_reported(client, monkeypatch):
+    page = requests.Response()
+    page.status_code, page._content = 200, b"<html>"
+    monkeypatch.setattr(tubi_scraper.requests, "get", lambda *a, **k: page)
+    assert "unexpected reply" in search(client).json["error"]
 
 
 # ─── ADDING SHOWS ─────────────────────────────────────────────────────────────
@@ -70,15 +205,6 @@ def test_failed_fetch_does_not_add_the_show(client, monkeypatch, tubi, message):
     assert resp.status_code == 502 and message in resp.json["error"]
     assert client.get("/api/channel", **SITE).json == {}
     assert add(client, monkeypatch, 1).json["status"] == "added"
-
-
-def test_no_connection_and_no_cookie_are_reported(client, monkeypatch):
-    def offline(*a, **k):
-        raise requests.ConnectionError("offline")
-    monkeypatch.setattr(tubi_scraper.requests, "get", offline)
-    assert "reach Tubi" in client.post("/api/channel/add", json={"id": 1}, **SITE).json["error"]
-    tubi_scraper.SESSION.cookies.clear()
-    assert "cookie" in client.post("/api/channel/add", json={"id": 1}, **SITE).json["error"]
 
 
 def test_show_stuck_at_zero_episodes_can_be_added_again(client, monkeypatch):

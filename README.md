@@ -79,16 +79,16 @@ From the **Get Extension** button in the app header, or manually:
 
 ## Authentication
 
-Tubi's API requires a browser session cookie. On first run, the app will prompt you automatically.
+No setup is needed. The app gets a guest token from Tubi by itself, the way tubitv.com does for a visitor who isn't logged in, and renews it when it expires after 24 hours.
 
-**To set up manually:**
+This isn't an official API, so Tubi can change it. If Tubi refuses the guest token, the app asks for a cookie from your browser as a backup:
 
 1. Go to [tubitv.com](https://tubitv.com) in Chrome and log in (or browse as guest)
 2. Press `F12` → **Application** tab → **Cookies** → `https://tubitv.com`
 3. Find the cookie named `at`, double-click its **Value** column to select it
 4. Paste it into the cookie field in the app
 
-Cookies are saved to `cookies.txt` (in `%APPDATA%\TubiShift\` when running as `.exe`, or next to `server.py` in dev). If you start getting 401 errors, your cookie has expired — just repeat the setup.
+Cookies are saved to `cookies.txt` (in `%APPDATA%\TubiShift\` when running as `.exe`, or next to `server.py` in dev). A guest cookie lasts about 24 hours. When it expires, the app asks for a new one.
 
 ---
 
@@ -172,8 +172,8 @@ Flask app running on `localhost:5000`. Handles:
 | `/api/channel/extension/status` | GET | Current queue position and active state |
 | `/api/channel/extension/active` | POST | Toggle auto-advance on/off |
 | `/api/channel/extension/get_credits_secs` | POST | Credits timestamp for current video |
-| `/api/auth/status` | GET | Whether a valid cookie is loaded |
-| `/api/auth/cookies` | POST | Save a new cookie |
+| `/api/auth/status` | GET | `authenticated` is false after Tubi refuses both the guest token and the cookie |
+| `/api/auth/cookies` | POST | Save a backup cookie |
 | `/api/extension/download` | GET | Download the extension as a `.zip` |
 
 In a browser, only the dashboard and the extension can call the API. Requests from other websites get a 403.
@@ -185,7 +185,7 @@ Talks to Tubi's production CDN APIs:
 - **Search:** `https://search.production-public.tubi.io/api/v2/search`
 - **Episodes:** `https://content-cdn.production-public.tubi.io/api/v2/content`
 
-Authentication uses the `at` cookie as a Bearer token. Can also be used as a CLI tool:
+Both need a Bearer token: a guest token from `https://account.production-public.tubi.io`, or the `at` cookie as a backup. Can also be used as a CLI tool:
 
 ```bash
 # Search

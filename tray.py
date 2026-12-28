@@ -113,7 +113,7 @@ def start_server():
     # Also patch tubi_scraper cookie path
     import tubi_scraper
     tubi_scraper.COOKIES_FILE = Path(data_path("cookies.txt"))
-    tubi_scraper.ensure_authenticated()
+    tubi_scraper.load_cookies_from_file()
     srv.init_db()
 
     # Suppress Flask's startup banner

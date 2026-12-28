@@ -13,7 +13,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory, send_file
-from tubi_scraper import search_series, get_series_episodes, ensure_authenticated, SESSION, TubiError
+from tubi_scraper import search_series, get_series_episodes, load_cookies_from_file, AUTH, SESSION, TubiError
 
 app = Flask(__name__, static_folder=os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"))
 
@@ -281,7 +281,7 @@ def api_auth_status():
     cookie_names = [c.name for c in SESSION.cookies]
     has_at = "at" in cookie_names
     return jsonify({
-        "authenticated": has_at,
+        "authenticated": AUTH["ok"],
         "has_at": has_at,
         "cookie_names": list(set(cookie_names)),
     })
@@ -301,12 +301,13 @@ def api_set_cookies():
             k, v = part.split("=", 1)
             cookies[k.strip()] = v.strip()
 
-    if not cookies:
+    if not cookies or not raw.isascii():
         return jsonify({"error": "Could not parse cookies"}), 400
 
     SESSION.cookies.update(cookies)
     import tubi_scraper
     tubi_scraper.save_cookies_to_file()
+    AUTH["ok"] = True
     return jsonify({"status": "ok", "count": len(cookies), "names": list(cookies.keys())})
 
 
@@ -565,6 +566,6 @@ if __name__ == "__main__":
     init_db()
     print("\n🟠 TubiShift starting...")
     print(f"💾 Database: {DB_PATH}")
-    ensure_authenticated()
+    load_cookies_from_file()
     print("📺 Open http://localhost:5000\n")
     app.run(debug=True, port=5000)

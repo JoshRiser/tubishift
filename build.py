@@ -101,7 +101,7 @@ def main() -> int:
     print("\nBuild successful!")
     print(f"   {EXE_PATH}  ({size_mb:.1f} MB)")
     print("\nDistribute just TubiShift.exe. Users double-click to run.")
-    print("tubishift.db and cookies.txt will be created in %APPDATA%\\TubiShift\\ on first run.")
+    print("tubishift.db will be created in %APPDATA%\\TubiShift\\ on first run.")
     return 0
 
 

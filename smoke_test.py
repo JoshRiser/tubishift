@@ -70,9 +70,7 @@ def prepare_data_dir(home: Path, marker: str) -> dict:
     data_dir = home / ("TubiShift" if os.name == "nt" else ".tubishift")
     data_dir.mkdir()
     # The marker proves that the answers come from this process and not from
-    # another copy of the app. Having a cookies.txt also stops the app from
-    # reading browser cookies and from printing its login banner, whose
-    # box-drawing characters crash it when stdout is a cp1252 log file.
+    # another copy of the app.
     (data_dir / "cookies.txt").write_text(f"{marker}=1", encoding="ascii")
     # The temp variables cover PyInstaller's unpacked files, which a killed app leaves behind
     names = ["APPDATA", "LOCALAPPDATA", "HOME", "TEMP", "TMP", "TMPDIR"]

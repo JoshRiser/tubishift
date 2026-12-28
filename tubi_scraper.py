@@ -4,21 +4,21 @@ tubi_scraper.py
 Scrapes Tubi's internal API for series search and episode data.
 
 AUTHENTICATION:
-Tubi requires a session cookie (connect.sid) + access token (at=...).
-The easiest way to get these is to copy them from your browser after
-visiting tubitv.com. See README for instructions.
-
-You have two options:
-  1. Run with --get-cookies to extract cookies automatically from Chrome/Firefox
-  2. Manually paste your cookie string into cookies.txt
+The app gets a guest token from Tubi by itself, the way tubitv.com does for a visitor
+who isn't logged in. If Tubi refuses that, it uses the "at" cookie that the user pasted
+in the dashboard, which is kept in cookies.txt.
 """
 
 import requests
+import base64
+import hashlib
+import hmac
 import json
 import time
 import sys
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -40,11 +40,14 @@ HEADERS = {
 }
 
 class TubiError(Exception):
-    """Episodes could not be fetched. The message is shown to the user."""
+    """Tubi could not be used. The message is shown to the user."""
 
 
 SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
+
+# "ok" turns False when Tubi refuses both the guest token and the pasted cookie
+AUTH = {"guest_token": "", "expires": 0, "ok": True}
 
 
 # ─── COOKIE LOADING ──────────────────────────────────────────────────────────
@@ -116,25 +119,6 @@ def try_extract_browser_cookies() -> bool:
     return False
 
 
-def ensure_authenticated() -> bool:
-    """
-    Ensure we have a valid Tubi session. Try methods in order:
-    1. cookies.txt file
-    2. browser-cookie3 auto-extraction
-    3. Prompt user with instructions
-    """
-    if load_cookies_from_file():
-        return True
-
-    if try_extract_browser_cookies():
-        # Save for future use
-        save_cookies_to_file()
-        return True
-
-    print_auth_instructions()
-    return False
-
-
 def save_cookies_to_file():
     """Save current session cookies to cookies.txt."""
     cookie_str = "; ".join(f"{k}={v}" for k, v in SESSION.cookies.items())
@@ -142,58 +126,90 @@ def save_cookies_to_file():
     print(f"[auth] Cookies saved to {COOKIES_FILE}")
 
 
-def print_auth_instructions():
-    print("""
-╔══════════════════════════════════════════════════════════════╗
-║           TUBI AUTHENTICATION REQUIRED                       ║
-╠══════════════════════════════════════════════════════════════╣
-║                                                              ║
-║  Tubi requires browser cookies to access its API.           ║
-║  Follow these steps:                                         ║
-║                                                              ║
-║  1. Open Chrome/Firefox and go to https://tubitv.com        ║
-║  2. Log in (or just browse as a guest — that works too)      ║
-║  3. Press F12 → Application tab → Cookies → tubitv.com      ║
-║  4. Find and copy these cookies:                             ║
-║       • connect.sid   (required)                             ║
-║       • at            (required, the access token)           ║
-║       • tubitv-auth   (optional but helpful)                 ║
-║                                                              ║
-║  5. Create a file called  cookies.txt  next to this script   ║
-║     and paste them like this:                                ║
-║                                                              ║
-║     connect.sid=s%3Axyz...; at=eyJhbG...; tubitv-auth=...   ║
-║                                                              ║
-║  OR: Install browser-cookie3 to auto-extract:               ║
-║     pip install browser-cookie3                              ║
-║     (Chrome must be closed first)                            ║
-║                                                              ║
-╚══════════════════════════════════════════════════════════════╝
-""")
-
-
 # ─── API CALLS ───────────────────────────────────────────────────────────────
 
-def _get(url, params=None, retries=2):
-    """GET a Tubi API URL. Returns parsed JSON (dict or list) or None on error."""
-    for attempt in range(retries + 1):
+def _get_guest_token() -> str:
+    """
+    Get a guest token the way tubitv.com does, and reuse it until shortly before it expires.
+    Returns "" if Tubi won't issue one. Raises RequestException if Tubi is down or unreachable.
+    """
+    if AUTH["expires"] > time.time():
+        return AUTH["guest_token"]
+
+    def sha256(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def sign(key, text):
+        return hmac.new(key, text.encode(), hashlib.sha256)
+
+    host = "https://account.production-public.tubi.io"
+    path = "/device/anonymous/token"
+    headers = {**SESSION.headers, "Content-Type": "application/json"}
+    verifier = os.urandom(16).hex()
+    device = {"device_id": str(uuid.uuid4()), "platform": "web"}
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode()
+    try:
+        resp = requests.post(f"{host}/device/anonymous/signing_key", headers=headers, timeout=15,
+                             json={**device, "challenge": challenge, "version": "1.0.0"})
+        resp.raise_for_status()
+        signing = resp.json()
+
+        body = json.dumps({**device, "id": signing["id"], "verifier": verifier})
+        now = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        canonical = f"POST\n{path}\n\ncontent-type:application/json\n\ncontent-type\n{sha256(body)}"
+        key = sign(b"TUBI" + base64.b64decode(signing["key"]), now[:8]).digest()
+        key = sign(key, "tubi_request").digest()
+        resp = requests.post(host + path, headers=headers, data=body, timeout=15, params={
+            "X-Tubi-Algorithm": "TUBI-HMAC-SHA256",
+            "X-Tubi-Date": now,
+            "X-Tubi-Expires": "30",
+            "X-Tubi-SignedHeaders": "content-type",
+            "X-Tubi-Signature": sign(key, f"TUBI-HMAC-SHA256\n{now}\n{sha256(canonical)}").hexdigest(),
+        })
+        resp.raise_for_status()
+        token = resp.json()
+        AUTH.update(guest_token=token["access_token"], expires=time.time() + token["expires_in"] - 300)
+        return AUTH["guest_token"]
+    except (requests.HTTPError, KeyError, TypeError, ValueError) as e:
+        if resp.status_code == 429 or resp.status_code >= 500:
+            raise
+        print(f"[auth] No guest token: {e!r}", file=sys.stderr)
+        return ""
+
+
+def _tubi_get(url: str, params: dict):
+    """GET a Tubi API URL as a guest, or with the pasted cookie if that fails. Raises TubiError."""
+    def refused(e):
+        return e.response is not None and e.response.status_code in (401, 403)
+
+    error = None
+    for get_token in (_get_guest_token, _get_at_token):
         try:
-            resp = SESSION.get(url, params=params, timeout=12)
-            if resp.status_code == 401:
-                print(f"[error] 401 Unauthorized — cookies may be expired or missing.")
-                print_auth_instructions()
-                return None
+            token = get_token()
+            if not token:
+                continue
+            headers = {**SESSION.headers, "Authorization": f"Bearer {token}"}
+            resp = requests.get(url, params=params, headers=headers, timeout=15)
+            if resp.status_code in (401, 403) and token == AUTH["guest_token"]:
+                AUTH["expires"] = 0
             resp.raise_for_status()
-            return resp.json()
-        except requests.exceptions.JSONDecodeError:
-            return None
-        except requests.exceptions.RequestException as e:
-            if attempt < retries:
-                time.sleep(1.5 * (attempt + 1))
-            else:
-                print(f"[error] Request failed: {e}", file=sys.stderr)
-                return None
-    return None
+            data = resp.json()
+            AUTH["ok"] = True
+            return data
+        except requests.RequestException as e:
+            print(f"[tubi] Request failed: {e}", file=sys.stderr)
+            # An outage stays the reason even if an old cookie is refused after it
+            if error is None or refused(error):
+                error = e
+
+    if error is None or refused(error):
+        AUTH["ok"] = False
+        raise TubiError("Tubi refused access. Paste a new cookie from your browser, then try again.") from error
+    if isinstance(error, requests.HTTPError):
+        raise TubiError(f"Tubi returned an error ({error.response.status_code}). Try again later.") from error
+    if isinstance(error, requests.JSONDecodeError):
+        raise TubiError("Tubi sent an unexpected reply. Try again later.") from error
+    raise TubiError("Could not reach Tubi. Check your connection and try again.") from error
 
 
 def _extract_url(value) -> str:
@@ -231,7 +247,7 @@ def _get_at_token() -> str:
 
 
 def search_series(query: str, limit: int = 20) -> list[dict]:
-    """Search Tubi for TV series using the production search API."""
+    """Search Tubi for TV series using the production search API. Raises TubiError on failure."""
     url = "https://search.production-public.tubi.io/api/v2/search"
     params = {
         "search": query,
@@ -242,22 +258,7 @@ def search_series(query: str, limit: int = 20) -> list[dict]:
         "images[landscape_images]": "w978h549_landscape",
     }
 
-    # Try with Bearer token first, fall back to no auth
-    at_token = _get_at_token()
-    headers = {**SESSION.headers}
-    if at_token:
-        headers["Authorization"] = f"Bearer {at_token}"
-
-    try:
-        resp = requests.get(url, params=params, headers=headers, timeout=12)
-        # If auth fails, retry without token
-        if resp.status_code in (401, 403) and at_token:
-            resp = requests.get(url, params=params, headers=SESSION.headers, timeout=12)
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as e:
-        print(f"[search] Request failed: {e}", file=sys.stderr)
-        return []
+    data = _tubi_get(url, params)
 
     # Response structure:
     #   data["contents"]   — flat map of "0<id>" -> content object
@@ -341,13 +342,8 @@ def _build_ep(ep: dict, season_num=None) -> dict:
 def get_series_episodes(series_id: str) -> list[dict]:
     """
     Fetch all episodes for a Tubi series using the content CDN API.
-    Requires the 'at' cookie value as a Bearer token. Raises TubiError on failure.
+    Raises TubiError on failure.
     """
-    at_token = _get_at_token()
-    if not at_token:
-        raise TubiError("No Tubi cookie found. Set it up first.")
-
-    import uuid
     url = "https://content-cdn.production-public.tubi.io/api/v2/content"
     params = {
         "app_id": "tubitv",
@@ -358,22 +354,7 @@ def get_series_episodes(series_id: str) -> list[dict]:
         "images[posterarts]": "w408h583_poster",
         "images[landscape_images]": "w978h549_landscape",
     }
-    headers = {**SESSION.headers, "Authorization": f"Bearer {at_token}"}
-
-    try:
-        resp = requests.get(url, params=params, headers=headers, timeout=15)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        print(f"[episodes] CDN request failed for {series_id}: {e}", file=sys.stderr)
-        status = e.response.status_code if e.response is not None else None
-        if status in (401, 403):
-            raise TubiError("Tubi rejected your cookie. It has probably expired, so paste a new one.") from e
-        if status:
-            raise TubiError(f"Tubi returned an error ({status}). Try again later.") from e
-        raise TubiError("Could not reach Tubi. Check your connection and try again.") from e
-
-    return _parse_cdn_response(data, series_id)
+    return _parse_cdn_response(_tubi_get(url, params), series_id)
 
 
 def _parse_cdn_response(data, series_id: str) -> list[dict]:
@@ -445,11 +426,13 @@ if __name__ == "__main__":
             print("Could not auto-extract cookies. Install browser-cookie3 or use cookies.txt manually.")
         sys.exit(0)
 
-    if not ensure_authenticated():
-        sys.exit(1)
+    load_cookies_from_file()
 
     if args.cmd == "search":
-        results = search_series(args.query, limit=args.limit)
+        try:
+            results = search_series(args.query, limit=args.limit)
+        except TubiError as err:
+            sys.exit(f"[error] {err}")
         if not results:
             print("No results found.")
         else:
