@@ -11,7 +11,10 @@ tubishift/
 ├── tubi_scraper.py
 ├── tray.py
 ├── build.py
+├── smoke_test.py
 ├── requirements.txt
+├── requirements-build.in
+├── requirements-build.txt
 ├── static/
 │   └── index.html
 └── tubishift-extension/
@@ -48,12 +51,6 @@ tubishift/
 ```bash
 cd tubishift
 pip install -r requirements.txt
-```
-
-For building the `.exe` you'll also need:
-
-```bash
-pip install pyinstaller pystray pillow
 ```
 
 ### 2. Start the server
@@ -96,12 +93,23 @@ Cookies are saved to `cookies.txt` (in `%APPDATA%\TubiShift\` when running as `.
 
 The app can be packaged into a single `TubiShift.exe` that users can run without installing Python.
 
+On Windows (PyInstaller can't build a Windows `.exe` from another OS), with Python 3.13:
+
 ```bash
 cd tubishift
+pip install -r requirements-build.txt
 python build.py
 ```
 
 Output: `tubishift/dist/TubiShift.exe`
+
+To check that the result starts and serves the app, quit TubiShift if it's running, then:
+
+```bash
+python smoke_test.py dist/TubiShift.exe
+```
+
+**Automated builds:** every branch push runs the same two scripts on GitHub Actions (`.github/workflows/build.yml`). To get the `.exe`, open the run on the repo's **Actions** tab and download the `TubiShift-<commit>` artifact. Artifacts are kept for 14 days and need a GitHub login.
 
 **What the build does:**
 

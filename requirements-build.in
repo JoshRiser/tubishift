@@ -1,0 +1,8 @@
+# Everything needed to build TubiShift.exe. Edit this file (or requirements.txt),
+# then regenerate the pinned requirements-build.txt:
+#
+#   uv pip compile requirements-build.in --universal --python-version 3.13 -o requirements-build.txt
+-r requirements.txt
+pyinstaller
+pystray
+pillow

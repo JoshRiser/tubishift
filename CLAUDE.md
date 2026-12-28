@@ -1,0 +1,29 @@
+# TubiShift
+
+See README.md for architecture, API routes and how the extension works.
+
+## Building
+
+- `python build.py` creates `dist/TubiShift.exe`. It only works on Windows, because
+  PyInstaller cannot cross-compile. On Linux or macOS it ends with a failure.
+- `.github/workflows/build.yml` runs `build.py` on a Windows runner for every branch push,
+  then runs `smoke_test.py` against the exe and uploads it as an artifact.
+
+## Before calling a feature done
+
+1. Push the branch.
+2. Wait for the Build run of the pushed commit and confirm that it passed:
+   `gh api "repos/JoshRiser/tubishift/actions/runs?head_sha=$(git rev-parse HEAD)" --jq '.workflow_runs[] | {status, conclusion, html_url}'`
+3. If it failed, fix the cause. Do not weaken `build.py` or `smoke_test.py` to get a pass.
+
+A passing build proves that the app is packaged correctly, starts, and serves the dashboard
+and the extension. It does not test the queue logic, the Tubi scraper or the extension's
+behaviour on tubitv.com, so test those separately.
+
+## When adding things
+
+- New Python dependency: add it to `requirements.txt`, regenerate `requirements-build.txt`
+  with the command in `requirements-build.in`, and add the module to `REQUIRED_MODULES` in
+  `build.py`.
+- New files that the app reads at runtime must be under `static/` or `tubishift-extension/`,
+  or have their own `--add-data` entry in `build.py`.

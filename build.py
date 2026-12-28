@@ -1,42 +1,57 @@
 """
 build.py — builds TubiShift.exe using PyInstaller
 
-Run from the tubishift2 folder:
+Run on Windows (PyInstaller cannot cross-compile a Windows .exe):
+    pip install -r requirements-build.txt
     python build.py
 
-Requirements:
-    pip install pyinstaller pystray pillow
+Exits 0 only if PyInstaller succeeded and dist/TubiShift.exe exists.
 
 Output:
     dist/TubiShift.exe   (single file, ~30-50MB)
-    dist/TubiShift/      (also created, can ignore)
 """
 
-import subprocess
-import sys
+import importlib.util
 import os
 import shutil
+import subprocess
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+BUILD_DIR = os.path.join(HERE, "build")
+DIST_DIR = os.path.join(HERE, "dist")
+EXE_PATH = os.path.join(DIST_DIR, "TubiShift.exe")
 
-def main():
-    # Check PyInstaller is available
-    try:
-        import PyInstaller
-    except ImportError:
-        print("PyInstaller not found. Installing...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
+# PyInstaller still reports success when one of these is missing, but the
+# resulting app cannot start its server, so they are checked up front.
+REQUIRED_MODULES = [
+    "PyInstaller", "pystray", "PIL",
+    "flask", "flask_cors", "requests", "browser_cookie3",
+]
 
-    try:
-        import pystray
-    except ImportError:
-        print("pystray not found. Installing...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "pystray"])
 
-    # Clean previous build
-    for d in ["build", os.path.join("dist", "TubiShift")]:
-        if os.path.exists(d):
-            shutil.rmtree(d)
+def install_missing_dependencies():
+    # find_spec only locates modules. Importing pystray would need a display.
+    missing = [m for m in REQUIRED_MODULES if importlib.util.find_spec(m) is None]
+    if missing:
+        print(f"Missing {', '.join(missing)}. Installing build requirements...", flush=True)
+        subprocess.check_call([
+            sys.executable, "-m", "pip", "install",
+            "-r", os.path.join(HERE, "requirements-build.txt"),
+        ])
+
+
+def clean_previous_build():
+    for path in [BUILD_DIR, os.path.join(DIST_DIR, "TubiShift"), EXE_PATH]:
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        elif os.path.exists(path):
+            os.remove(path)
+
+
+def main() -> int:
+    install_missing_dependencies()
+    clean_previous_build()
 
     static_dir = os.path.join(HERE, "static")
     ext_dir = os.path.join(HERE, "tubishift-extension")
@@ -65,23 +80,29 @@ def main():
         "tray.py",
     ]
 
+    # Printed text stays ASCII: redirected output on Windows is usually cp1252,
+    # where an emoji raises UnicodeEncodeError and fails a good build.
     print("Running PyInstaller...")
-    print(" ".join(cmd))
+    print(" ".join(cmd), flush=True)
     result = subprocess.run(cmd, cwd=HERE)
 
-    if result.returncode == 0:
-        exe = os.path.join(HERE, "dist", "TubiShift.exe")
-        if os.path.exists(exe):
-            size_mb = os.path.getsize(exe) / 1024 / 1024
-            print(f"\n✅ Build successful!")
-            print(f"   {exe}  ({size_mb:.1f} MB)")
-            print(f"\nDistribute just TubiShift.exe — users double-click to run.")
-            print(f"tubishift.db and cookies.txt will be created in %APPDATA%\\TubiShift\\ on first run.")
-        else:
-            print("\n⚠ Build finished but .exe not found — check dist/ folder.")
-    else:
-        print("\n❌ Build failed. Check output above.")
+    if result.returncode != 0:
+        print(f"\nBuild failed: PyInstaller exited with code {result.returncode}. Check output above.")
+        return 1
+
+    if not os.path.exists(EXE_PATH):
+        print(f"\nBuild failed: {EXE_PATH} was not created.")
+        if os.name != "nt":
+            print("PyInstaller only produces a Windows .exe when it runs on Windows.")
+        return 1
+
+    size_mb = os.path.getsize(EXE_PATH) / 1024 / 1024
+    print("\nBuild successful!")
+    print(f"   {EXE_PATH}  ({size_mb:.1f} MB)")
+    print("\nDistribute just TubiShift.exe. Users double-click to run.")
+    print("tubishift.db and cookies.txt will be created in %APPDATA%\\TubiShift\\ on first run.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

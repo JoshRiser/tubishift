@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          # lz4 (needed by browser-cookie3) has no prebuilt Windows wheel for 3.15
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Build
+        run: python build.py
+
+      - name: Smoke test
+        timeout-minutes: 3
+        run: python smoke_test.py dist/TubiShift.exe
+
+      - name: Upload TubiShift.exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: TubiShift-${{ github.sha }}
+          path: dist/TubiShift.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload PyInstaller warnings
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pyinstaller-warnings
+          path: build/TubiShift/warn-TubiShift.txt
+          if-no-files-found: ignore
+          retention-days: 14
