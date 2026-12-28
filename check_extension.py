@@ -24,40 +24,55 @@ PARSE_JS = (
 )
 
 
+def strings_in(value):
+    """Yield every string inside a nested JSON value."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings_in(item)
+
+
 def referenced_files(manifest: dict) -> set[str]:
-    """Return every file the manifest lists, plus the scripts its popup loads."""
-    files = set(manifest.get("icons", {}).values())
-    files.add(manifest.get("background", {}).get("service_worker"))
-    for script in manifest.get("content_scripts", []):
-        files.update(script.get("js", []) + script.get("css", []))
-
-    popup = manifest.get("action", {}).get("default_popup")
-    files.add(popup)
-    if popup and (EXT_DIR / popup).is_file():
-        html = (EXT_DIR / popup).read_text(encoding="utf-8")
-        files.update(re.findall(r'<script[^>]+src="([^":]+)"', html))
-
-    files.discard(None)
+    """Return every file the manifest names under any key, plus the scripts its pages load."""
+    # URLs, match patterns and globs contain ":" or "*", so they do not match
+    is_file_name = re.compile(r"[^:*]+\.(html|js|css|png|jpg|svg|json)")
+    files = {s.lstrip("/") for s in strings_in(manifest) if is_file_name.fullmatch(s)}
+    for page in [f for f in files if f.endswith(".html") and (EXT_DIR / f).is_file()]:
+        html = (EXT_DIR / page).read_text(encoding="utf-8", errors="replace")
+        files.update(re.findall(r"""<script[^>]+src=["']([^"':]+)["']""", html))
     return files
+
+
+def check_script(node: str, path: Path) -> str | None:
+    try:
+        path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        return f"{path.name}: not saved as UTF-8, so Chrome refuses to load it ({e.reason})"
+    result = subprocess.run(
+        [node, "-e", PARSE_JS, str(path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if result.returncode != 0:
+        return f"{path.name}: does not parse\n{result.stderr.strip()}"
+    return None
 
 
 def find_problems(node: str) -> list[str]:
     try:
-        manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        # Chrome accepts a byte order mark here, but json.loads does not
+        manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as e:
         return [f"manifest.json: {e}"]
 
-    problems = [
-        f"{name}: listed in the extension but does not exist"
-        for name in sorted(referenced_files(manifest)) if not (EXT_DIR / name).is_file()
-    ]
-    for path in sorted(EXT_DIR.rglob("*.js")):
-        result = subprocess.run(
-            [node, "-e", PARSE_JS, str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-        )
-        if result.returncode != 0:
-            problems.append(f"{path.name}: does not parse\n{result.stderr.strip()}")
+    problems = [f"manifest.json: {key} is missing" for key in ("name", "version") if not manifest.get(key)]
+    if manifest.get("manifest_version") != 3:
+        problems.append("manifest.json: manifest_version must be 3")
+    for name in sorted(referenced_files(manifest)):
+        path = EXT_DIR / name
+        if not path.is_file() or path.stat().st_size == 0:
+            problems.append(f"{name}: used by the extension but missing or empty")
+    problems += filter(None, (check_script(node, p) for p in sorted(EXT_DIR.rglob("*.js"))))
     return problems
 
 
