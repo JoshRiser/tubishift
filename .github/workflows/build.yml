@@ -41,6 +41,9 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements-build.txt
 
+      - name: Test
+        run: python -m pytest
+
       - name: Build
         run: python build.py
 

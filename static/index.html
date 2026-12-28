@@ -375,7 +375,7 @@
 </div>
 
 <script>
-const API = "http://localhost:5000/api";
+const API = "/api";
 let channelData = {};
 let queue = [];
 let queueIndex = 0;
@@ -474,7 +474,7 @@ async function searchTubi() {
 
     list.innerHTML = '';
     results.forEach(item => {
-      const isAdded = !!channelData[item.id];
+      const isAdded = !!channelData[item.id]?.episode_count;
       // Store item data on the element to avoid apostrophe/quote issues in onclick
       searchResultMap[item.id] = item;
       const el = document.createElement('div');
@@ -516,6 +516,7 @@ async function addShow(item) {
       body: JSON.stringify(item)
     });
     const res = await r.json();
+    if (!r.ok) throw new Error(res.error);
     if (res.status === 'added' || res.status === 'already_added') {
       const ch = await fetch(`${API}/channel`);
       channelData = await ch.json();
@@ -527,9 +528,12 @@ async function addShow(item) {
           className: 'added-badge', textContent: `✓ ${res.episode_count} ep`
         }));
       }
+      refreshQueue();
     }
-  } catch {
+  } catch (e) {
     if (btn) { btn.textContent = '+ Add'; btn.disabled = false; }
+    const meta = el?.querySelector('.result-meta');
+    if (meta) { meta.setAttribute('role', 'alert'); meta.style.color = 'var(--red)'; meta.textContent = e.message; }
   }
 }
 
@@ -538,6 +542,7 @@ async function removeShow(id) {
   const ch = await fetch(`${API}/channel`);
   channelData = await ch.json();
   renderChannel();
+  refreshQueue();
 }
 
 async function clearChannel() {
@@ -545,6 +550,7 @@ async function clearChannel() {
   await fetch(`${API}/channel/clear`, {method:'DELETE'});
   channelData = {};
   renderChannel();
+  applyQueue({ queue: [] });
 }
 
 function renderChannel() {
@@ -580,12 +586,16 @@ function epsPerShow() {
 }
 
 // Shared helper — applies a loaded queue response to the UI
-function applyQueue(data, { switchToTab = false } = {}) {
+function applyQueue(data) {
   queue = data.queue;
   queueIndex = data.position || 0;
-  if (!queue.length) return false;
-
   const resumedBanner = document.getElementById('resumedBanner');
+  if (!queue.length) {
+    resumedBanner.style.display = 'none';
+    setPlayerEmpty('No episodes found. Add some shows first.');
+    return;
+  }
+
   if (data.resumed) {
     resumedBanner.style.display = 'flex';
     document.getElementById('resumedPos').textContent =
@@ -595,10 +605,8 @@ function applyQueue(data, { switchToTab = false } = {}) {
   }
 
   document.getElementById('queueLabel').textContent = `Queue — ${queue.length} episodes`;
-  if (switchToTab) switchTab('player');
   renderQueue();
   playEpisode(queueIndex);
-  return true;
 }
 
 // On page load: silently restore saved queue into Now Playing tab (no tab switch)
@@ -607,11 +615,21 @@ async function initQueue() {
     const r = await fetch(`${API}/channel/queue`);
     if (!r.ok) return;
     const data = await r.json();
-    if (data.queue && data.queue.length) {
-      applyQueue(data, { switchToTab: false });
-    }
+    document.getElementById('epsPerShowInput').value = data.eps_per_show;
+    applyQueue(data);
   } catch { /* server not ready yet, ignore */ }
 }
+
+// Pick up changes made elsewhere: the extension advancing, or shows added and removed
+async function refreshQueue() {
+  if (!queue.length) return;
+  try {
+    const data = await (await fetch(`${API}/channel/queue`)).json();
+    const ids = q => q.map(ep => ep.content_id).join();
+    if (data.position !== queueIndex || ids(data.queue) !== ids(queue)) applyQueue({ ...data, resumed: false });
+  } catch { /* checkStatus reports an offline server */ }
+}
+window.addEventListener('focus', refreshQueue);
 
 // Launch Channel button: build/resume and switch to Now Playing tab
 async function launchChannel() {
@@ -622,9 +640,7 @@ async function launchChannel() {
   try {
     const r = await fetch(`${API}/channel/queue?eps_per_show=${epsPerShow()}`);
     const data = await r.json();
-    if (!applyQueue(data)) {
-      setPlayerEmpty('No episodes found. Add some shows first.');
-    }
+    applyQueue(data);
   } catch {
     setPlayerEmpty('Failed to load. Is the server running?', true);
   }
@@ -637,7 +653,7 @@ async function rebuildQueue() {
   try {
     const r = await fetch(`${API}/channel/queue?eps_per_show=${epsPerShow()}&rebuild=true`);
     const data = await r.json();
-    if (!applyQueue(data)) { setPlayerEmpty('No episodes found.'); }
+    applyQueue(data);
   } catch {
     setPlayerEmpty('Failed to rebuild queue.', true);
   }
@@ -651,12 +667,21 @@ function setPlayerLoading(msg) {
 }
 
 function setPlayerEmpty(msg, isError=false) {
+  document.getElementById('nowPlayingBar').style.display = 'none';
+  document.getElementById('queueContainer').style.display = 'none';
   document.getElementById('playerContainer').innerHTML =
     `<div class="player-placeholder"><div class="big-icon">${isError?'⚠️':'😕'}</div><div style="color:${isError?'var(--red)':'var(--muted)'};font-size:13px;">${msg}</div></div>`;
 }
 
 function playEpisode(index) {
   if (index >= queue.length) { rebuildQueue(); return; }
+  if (index !== queueIndex) {
+    fetch(`${API}/channel/queue/position`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content_id: queue[index].content_id }),
+    }).catch(() => {});
+  }
   queueIndex = index;
   const ep = queue[index];
   const tubiUrl = ep.tubi_url || `https://tubitv.com/tv-shows/${ep.content_id}`;
@@ -704,7 +729,10 @@ function renderQueue() {
   document.getElementById('queueContainer').style.display = 'block';
 }
 
-function nextEpisode() { playEpisode(queueIndex + 1); }
+async function nextEpisode() {
+  await refreshQueue();   // the extension may have advanced since this page last looked
+  playEpisode(queueIndex + 1);
+}
 function formatDur(s) { const m=Math.floor(s/60),h=Math.floor(m/60); return h?`${h}h ${m%60}m`:`${m}m`; }
 
 function openOnTubi() {

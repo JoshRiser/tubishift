@@ -39,6 +39,10 @@ HEADERS = {
     "sec-fetch-site": "same-origin",
 }
 
+class TubiError(Exception):
+    """Episodes could not be fetched. The message is shown to the user."""
+
+
 SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
 
@@ -327,7 +331,7 @@ def _build_ep(ep: dict, season_num=None) -> dict:
         "season": ep.get("season_number") or season_num,
         "episode": ep.get("episode_number"),
         "duration_secs": ep.get("duration"),
-        "credits_secs": ep.get("credit_cuepoints").get("postlude"),
+        "credits_secs": (ep.get("credit_cuepoints") or {}).get("postlude"),
         "description": ep.get("description", ""),
         "thumbnail": _extract_url(ep.get("thumbnails") or ep.get("posterarts") or ""),
         "tubi_url": f"https://tubitv.com/video/{ep['id']}",
@@ -337,12 +341,11 @@ def _build_ep(ep: dict, season_num=None) -> dict:
 def get_series_episodes(series_id: str) -> list[dict]:
     """
     Fetch all episodes for a Tubi series using the content CDN API.
-    Requires the 'at' cookie value as a Bearer token.
+    Requires the 'at' cookie value as a Bearer token. Raises TubiError on failure.
     """
     at_token = _get_at_token()
     if not at_token:
-        print(f"[episodes] No 'at' token found — cannot fetch episodes.", file=sys.stderr)
-        return []
+        raise TubiError("No Tubi cookie found. Set it up first.")
 
     import uuid
     url = "https://content-cdn.production-public.tubi.io/api/v2/content"
@@ -361,9 +364,14 @@ def get_series_episodes(series_id: str) -> list[dict]:
         resp = requests.get(url, params=params, headers=headers, timeout=15)
         resp.raise_for_status()
         data = resp.json()
-    except Exception as e:
+    except requests.RequestException as e:
         print(f"[episodes] CDN request failed for {series_id}: {e}", file=sys.stderr)
-        return []
+        status = e.response.status_code if e.response is not None else None
+        if status in (401, 403):
+            raise TubiError("Tubi rejected your cookie. It has probably expired, so paste a new one.") from e
+        if status:
+            raise TubiError(f"Tubi returned an error ({status}). Try again later.") from e
+        raise TubiError("Could not reach Tubi. Check your connection and try again.") from e
 
     return _parse_cdn_response(data, series_id)
 
@@ -451,7 +459,10 @@ if __name__ == "__main__":
                 print(f"{r['id']:<14} {str(r['episode_count']):<10} {r['title']}")
 
     elif args.cmd == "episodes":
-        eps = get_series_episodes(args.series_id)
+        try:
+            eps = get_series_episodes(args.series_id)
+        except TubiError as err:
+            sys.exit(f"[error] {err}")
         if not eps:
             print("No episodes found.")
         else:

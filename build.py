@@ -26,7 +26,7 @@ EXE_PATH = os.path.join(DIST_DIR, "TubiShift.exe")
 # resulting app cannot start its server, so they are checked up front.
 REQUIRED_MODULES = [
     "PyInstaller", "pystray", "PIL",
-    "flask", "flask_cors", "requests", "browser_cookie3",
+    "flask", "requests", "browser_cookie3",
 ]
 
 
@@ -72,7 +72,6 @@ def main() -> int:
         "--add-data", f"{ext_dir}{os.pathsep}tubishift-extension",
         # Hidden imports Flask and friends need
         "--hidden-import", "flask",
-        "--hidden-import", "flask_cors",
         "--hidden-import", "werkzeug",
         "--hidden-import", "jinja2",
         "--hidden-import", "click",

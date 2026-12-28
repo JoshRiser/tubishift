@@ -59,7 +59,7 @@ window.__tubiShiftNav = {
     sendMsg("UPDATE_QUEUE_VIDEO_ID", { video_id: String(id) });
   },
   disableTracking() {
-    sendMsg("LAUNCHED_FROM_APP", { current_video_id: null }); // clears tubiTabId state
+    sendMsg("STOP_TRACKING");
   },
 };
 

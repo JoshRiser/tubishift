@@ -11,6 +11,7 @@ tubishift/
 ├── tubi_scraper.py
 ├── tray.py
 ├── build.py
+├── test_server.py
 ├── smoke_test.py
 ├── check_extension.py
 ├── requirements.txt
@@ -37,6 +38,7 @@ tubishift/
 4. Clicking **Open on Tubi** launches the episode in a new tab and automatically enables auto-advance for that session
 5. The **Chrome extension** advances to the next episode in your queue when the current one ends, and disables itself if you navigate away from the episode
 6. Your queue position is saved to the database — close and reopen the app and it resumes exactly where you left off
+7. Adding a show or changing the episodes-per-show number reshuffles only the episodes still to come. Removing a show takes its episodes out of the queue
 
 ---
 
@@ -110,6 +112,12 @@ To check that the result starts and serves the app, quit TubiShift if it's runni
 python smoke_test.py dist/TubiShift.exe
 ```
 
+To run the offline tests for the server and scraper:
+
+```bash
+python -m pytest
+```
+
 The extension has no build step. To check it for missing files and syntax errors (needs Node.js):
 
 ```bash
@@ -159,6 +167,7 @@ Flask app running on `localhost:5000`. Handles:
 | `/api/channel/clear` | DELETE | Remove all shows and reset queue |
 | `/api/channel/queue` | GET | Load or build the episode queue |
 | `/api/channel/queue/reset` | POST | Discard saved queue (next launch builds fresh) |
+| `/api/channel/queue/position` | POST | Move to an episode picked in the dashboard |
 | `/api/channel/advance` | POST | Advance queue pointer, return next URL |
 | `/api/channel/extension/status` | GET | Current queue position and active state |
 | `/api/channel/extension/active` | POST | Toggle auto-advance on/off |
@@ -166,6 +175,8 @@ Flask app running on `localhost:5000`. Handles:
 | `/api/auth/status` | GET | Whether a valid cookie is loaded |
 | `/api/auth/cookies` | POST | Save a new cookie |
 | `/api/extension/download` | GET | Download the extension as a `.zip` |
+
+In a browser, only the dashboard and the extension can call the API. Requests from other websites get a 403.
 
 ### Scraper (`tubi_scraper.py`)
 

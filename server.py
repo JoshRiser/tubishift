@@ -13,11 +13,27 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory, send_file
-from flask_cors import CORS
-from tubi_scraper import search_series, get_series_episodes, ensure_authenticated, SESSION
+from tubi_scraper import search_series, get_series_episodes, ensure_authenticated, SESSION, TubiError
 
 app = Flask(__name__, static_folder=os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"))
-CORS(app)
+
+
+@app.before_request
+def block_other_sites():
+    """Let only the dashboard and the extension call the API from a browser."""
+    if not request.path.startswith("/api/"):
+        return
+    # Browsers set Sec-Fetch-Site themselves: "same-origin" for the dashboard and "none" for the
+    # extension. The Host check stops a site that points its own domain at 127.0.0.1.
+    if (request.host not in ("localhost:5000", "127.0.0.1:5000")
+            or request.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin")):
+        return jsonify({"error": "Forbidden"}), 403
+
+
+@app.errorhandler(TubiError)
+def tubi_error(e):
+    return jsonify({"error": str(e)}), 502
+
 
 # DATA_DIR is patched by tray.py to point to AppData when running as .exe
 DATA_DIR = Path(__file__).resolve().parent
@@ -117,12 +133,6 @@ def db_get_all_shows() -> dict:
     }
 
 
-def db_show_exists(series_id: str) -> bool:
-    with get_db() as db:
-        row = db.execute("SELECT 1 FROM shows WHERE series_id = ?", (series_id,)).fetchone()
-    return row is not None
-
-
 def db_add_show(series_id: str, title: str, poster_url: str, episodes: list):
     with get_db() as db:
         db.execute(
@@ -163,10 +173,11 @@ def db_clear():
         db.execute("DELETE FROM shows")
 
 
-def db_get_queue(eps_per_show: int = 1) -> list:
+def db_get_queue(eps_per_show: int = 1, played: list = ()) -> list:
     """
     Build a channel queue: eps_per_show random episodes from each show,
     interleaved so shows rotate (e.g. S1E3, S2E7, S3E2, S1E9, S2E1, ...).
+    Episodes in `played` are left out.
     """
     with get_db() as db:
         rows = db.execute("""
@@ -178,9 +189,12 @@ def db_get_queue(eps_per_show: int = 1) -> list:
         """).fetchall()
 
     # Group episodes by show
+    played_ids = {ep["content_id"] for ep in played}
     by_show = {}
     for r in rows:
         d = dict(r)
+        if d["content_id"] in played_ids:
+            continue
         by_show.setdefault(d["show_id"], []).append(d)
 
     # Shuffle each show's episode pool
@@ -211,13 +225,20 @@ def db_get_queue(eps_per_show: int = 1) -> list:
 
 
 def db_save_queue(queue: list, position: int, eps_per_show: int):
-    """Persist the queue and current position to the DB."""
+    """Persist the queue and current position to the DB, and hand them to the extension."""
     with get_db() as db:
         db.execute(
             """UPDATE queue_state SET queue_json=?, position=?, eps_per_show=?, built_at=CURRENT_TIMESTAMP
                WHERE id=1""",
             (json.dumps(queue), position, eps_per_show)
         )
+    _ext.update(queue=queue, index=position)
+
+
+def db_remix_upcoming(saved: dict, eps_per_show: int):
+    """Rebuild everything after the current episode from the channel, so played episodes don't repeat."""
+    kept = saved["queue"][:saved["position"] + 1]
+    db_save_queue(kept + db_get_queue(eps_per_show, kept), saved["position"], eps_per_show)
 
 
 def db_load_queue() -> dict:
@@ -321,18 +342,21 @@ def api_add_show():
     if not series_id:
         return jsonify({"error": "Missing id"}), 400
 
-    if db_show_exists(series_id):
-        return jsonify({
-            "status": "already_added",
-            "id": series_id,
-            "episode_count": db_get_episode_count(series_id),
-        })
+    episode_count = db_get_episode_count(series_id)
+    if episode_count:
+        return jsonify({"status": "already_added", "id": series_id, "episode_count": episode_count})
 
     print(f"Fetching episodes for: {title} ({series_id})")
     eps = get_series_episodes(series_id)
+    if not eps:
+        raise TubiError("Tubi returned no episodes for this show.")
     db_add_show(series_id, title, poster_url, eps)
     episode_count = db_get_episode_count(series_id)
     print(f"  -> Saved {episode_count} episodes to DB")
+
+    saved = db_load_queue()
+    if saved["queue"]:
+        db_remix_upcoming(saved, saved["eps_per_show"])
 
     return jsonify({"status": "added", "id": series_id, "episode_count": episode_count})
 
@@ -340,6 +364,12 @@ def api_add_show():
 @app.route("/api/channel/remove/<series_id>", methods=["DELETE"])
 def api_remove_show(series_id):
     db_remove_show(series_id)
+
+    # If the current episode goes, the next one left takes its place
+    saved = db_load_queue()
+    queue = [ep for ep in saved["queue"] if ep["show_id"] != series_id]
+    position = sum(ep["show_id"] != series_id for ep in saved["queue"][:saved["position"]])
+    db_save_queue(queue, max(0, min(position, len(queue) - 1)), saved["eps_per_show"])
     return jsonify({"status": "removed"})
 
 
@@ -347,12 +377,15 @@ def api_remove_show(series_id):
 def api_queue():
     rebuild = request.args.get("rebuild", "false").lower() == "true"
     saved = db_load_queue()
+    eps_per_show = max(1, min(20, int(request.args.get("eps_per_show", saved["eps_per_show"]))))
 
     # Return saved queue if it exists and rebuild not forced
     if saved["queue"] and not rebuild:
+        if eps_per_show != saved["eps_per_show"]:
+            db_remix_upcoming(saved, eps_per_show)
+            saved = db_load_queue()
         _ext["queue"] = saved["queue"]
         _ext["index"] = saved["position"]
-        _ext["active"] = True
         return jsonify({
             "queue": saved["queue"],
             "position": saved["position"],
@@ -361,12 +394,8 @@ def api_queue():
         })
 
     # Build a fresh queue
-    eps_per_show = max(1, min(20, int(request.args.get("eps_per_show", saved["eps_per_show"]))))
     queue = db_get_queue(eps_per_show)
     db_save_queue(queue, 0, eps_per_show)
-    _ext["queue"] = queue
-    _ext["index"] = 0
-    _ext["active"] = True
     return jsonify({
         "queue": queue,
         "position": 0,
@@ -379,8 +408,6 @@ def api_queue():
 def api_clear():
     db_clear()
     db_save_queue([], 0, 2)
-    _ext["queue"] = []
-    _ext["index"] = 0
     return jsonify({"status": "cleared"})
 
 
@@ -388,9 +415,20 @@ def api_clear():
 def api_reset_queue():
     """Discard saved queue so next launch builds a fresh one."""
     db_save_queue([], 0, 2)
-    _ext["queue"] = []
-    _ext["index"] = 0
     return jsonify({"status": "reset"})
+
+
+@app.route("/api/channel/queue/position", methods=["POST"])
+def api_set_position():
+    """Move the queue to an episode picked in the dashboard."""
+    content_id = str((request.get_json() or {}).get("content_id", ""))
+    saved = db_load_queue()
+    for i, ep in enumerate(saved["queue"]):
+        if ep["content_id"] == content_id:
+            db_save_position(i)
+            _ext.update(queue=saved["queue"], index=i)
+            return jsonify({"status": "ok", "position": i})
+    return jsonify({"error": "Episode is not in the queue"}), 404
 
 
 # ─── EXTENSION API ───────────────────────────────────────────────────────────

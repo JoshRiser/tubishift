@@ -78,6 +78,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "STOP_TRACKING") {
+    tubiTabId = null;
+    currentQueueVideoId = null;
+    setActive(false).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
   if (msg.type === "NAVIGATED_BACK") {
     tubiTabId = sender.tab?.id ?? null;
     setActive(true).then(() => sendResponse({ ok: true }));
