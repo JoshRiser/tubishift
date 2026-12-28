@@ -1,6 +1,7 @@
 /**
  * player.js — TubiShift player controller
- * Runs only on tubitv.com/tv-shows/* pages.
+ * Runs on all tubitv.com pages, because Tubi can open an episode without a page load.
+ * Only acts on /tv-shows/* pages.
  *
  * Responsibilities:
  *   - Watch video currentTime and advance at the credits timestamp
@@ -10,6 +11,7 @@
  */
 
 const ADVANCE_AT_REMAINING_SECS = 8;
+const VIDEO_SELECTOR = "video[data-id='videoPlayerComponent']";
 
 let advanceScheduled = false;
 let advanceTimeout = null;
@@ -63,42 +65,47 @@ function suppressTubiAutoplay() {
 
 // ─── VIDEO WATCHER ────────────────────────────────────────────────────────────
 
-function startWatching() {
+function startWatching(video) {
   if (videoWatcherInterval) clearInterval(videoWatcherInterval);
   advanceScheduled = false;
   autoPlayAt = null;
 
   document.addEventListener("playing", e => {
-    if (e.target.tagName !== "VIDEO" || e.target.dataset.id !== "videoPlayerComponent") return;
-    const video = e.target;
-
-    if (autoPlayAt === null) {
-      sendMsg("GET_CREDITS_SECS", { current_video_id: getVideoId() }).then((response) => {
-        if (response?.credits_secs) {
-          autoPlayAt = response.credits_secs - 1;
-          console.log(`[TubiShift/player] Will advance at ${autoPlayAt}s`);
-        } else {
-          autoPlayAt = -ADVANCE_AT_REMAINING_SECS;
-          console.log(`[TubiShift/player] No credits_secs, using ${ADVANCE_AT_REMAINING_SECS}s-remaining fallback`);
-        }
-      });
-    }
-
-    if (videoWatcherInterval) clearInterval(videoWatcherInterval);
-    videoWatcherInterval = setInterval(() => {
-      if (!video || video.paused || video.ended) return;
-      if (video.duration <= 0 || autoPlayAt === null) return;
-
-      const threshold = autoPlayAt < 0
-        ? video.duration + autoPlayAt
-        : autoPlayAt;
-
-      if (!advanceScheduled && video.currentTime >= threshold) {
-        advanceScheduled = true;
-        doAdvance();
-      }
-    }, 500);
+    if (e.target.matches(VIDEO_SELECTOR)) watchVideo(e.target);
   }, true);
+  watchVideo(video);   // it may be playing already
+}
+
+function watchVideo(video) {
+  clearInterval(videoWatcherInterval);
+  if (!getVideoId()) return;   // a movie, for example
+  suppressTubiAutoplay();
+
+  if (autoPlayAt === null) {
+    sendMsg("GET_CREDITS_SECS", { current_video_id: getVideoId() }).then((response) => {
+      if (response?.credits_secs) {
+        autoPlayAt = response.credits_secs - 1;
+        console.log(`[TubiShift/player] Will advance at ${autoPlayAt}s`);
+      } else {
+        autoPlayAt = -ADVANCE_AT_REMAINING_SECS;
+        console.log(`[TubiShift/player] No credits_secs, using ${ADVANCE_AT_REMAINING_SECS}s-remaining fallback`);
+      }
+    });
+  }
+
+  videoWatcherInterval = setInterval(() => {
+    if (!video || (video.paused && !video.ended)) return;
+    if (video.duration <= 0 || autoPlayAt === null) return;
+
+    const threshold = autoPlayAt < 0
+      ? video.duration + autoPlayAt
+      : autoPlayAt;
+
+    if (!advanceScheduled && video.currentTime >= threshold) {
+      advanceScheduled = true;
+      doAdvance();
+    }
+  }, 500);
 }
 
 function stopWatching() {
@@ -118,12 +125,9 @@ async function doAdvance() {
   console.log("[TubiShift/player] Advance response:", response);
 
   if (response?.status === "ok" && response.next_url) {
-    const nextId = response.next_url.match(/\/tv-shows\/(\d+)/)?.[1];
-    if (nextId && window.__tubiShiftNav) {
-      window.__tubiShiftNav.updateQueueVideoId(nextId);
-    }
     showAdvanceBanner(response);
-    advanceTimeout = setTimeout(() => {
+    advanceTimeout = setTimeout(async () => {
+      await sendMsg("ADVANCING");
       location.href = response.next_url;
     }, 3000);
   } else if (response?.status === "inactive") {
@@ -139,12 +143,11 @@ function attachToVideo(video) {
   if (video._tubiShiftAttached) return;
   video._tubiShiftAttached = true;
   console.log("[TubiShift/player] Attached to <video>");
-  suppressTubiAutoplay();
-  startWatching();
+  startWatching(video);
 }
 
 function findAndAttach() {
-  const video = document.querySelector("video[data-id='videoPlayerComponent']");
+  const video = document.querySelector(VIDEO_SELECTOR);
   if (video) { attachToVideo(video); return true; }
   return false;
 }
@@ -157,6 +160,9 @@ if (!findAndAttach()) {
 }
 
 // ─── NAVIGATION EVENTS FROM navigate.js ──────────────────────────────────────
+
+// The user is leaving during "Up Next": don't pull the tab to the next episode
+window.addEventListener("beforeunload", () => clearTimeout(advanceTimeout));
 
 window.addEventListener("tubishift:away", () => {
   stopWatching();
@@ -220,9 +226,10 @@ function showReenableBanner() {
 
   document.getElementById("tubishift-reenable").onclick = async () => {
     removeBanner();
-    await sendMsg("NAVIGATED_BACK");
+    await sendMsg("START_TRACKING", { current_video_id: getVideoId() });
     advanceScheduled = false;
     autoPlayAt = null;
+    watchVideo(document.querySelector(VIDEO_SELECTOR));
     console.log("[TubiShift/player] Re-enabled by user");
   };
   document.getElementById("tubishift-cancel").onclick = () => {

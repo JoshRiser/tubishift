@@ -3,8 +3,9 @@
  * Acts as a proxy between content scripts (https) and the local http server.
  * Content scripts cannot fetch http://localhost directly from https pages.
  *
- * Uses webNavigation.onHistoryStateUpdated to reliably track SPA navigation
- * within Tubi (React Router pushState calls).
+ * Tracks where the queue's Tubi tab goes. Tubi changes pages both in-page
+ * (webNavigation.onHistoryStateUpdated) and with full page loads (PAGE_LOADED
+ * from navigate.js).
  */
 
 const API = "http://localhost:5000/api";
@@ -21,6 +22,8 @@ function setActive(active) {
 
 let tubiTabId = null;
 let currentQueueVideoId = null;
+let advancing = false;   // the tab is about to load the next episode
+let away = false;   // the tab left its queue episode, and the user hasn't chosen to resume
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId === tubiTabId) {
@@ -30,37 +33,33 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
-// ─── SPA NAVIGATION TRACKING ─────────────────────────────────────────────────
+// ─── NAVIGATION TRACKING ─────────────────────────────────────────────────────
 
-chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
-  if (details.tabId !== tubiTabId) return;
+function trackPage(tabId, url) {
+  if (tabId !== tubiTabId) return;
 
-  const url = details.url;
-  const m = url.match(/tubitv\.com\/tv-shows\/(\d+)/);
-  const videoId = m ? m[1] : null;
-
-  if (!videoId) {
-    // Navigated away from an episode page
+  const videoId = url.match(/tubitv\.com\/tv-shows\/(\d+)/)?.[1];
+  if (advancing && videoId && videoId !== currentQueueVideoId) {
+    // The next episode arrived. Its id is taken from the page, because Tubi may redirect to another one
+    currentQueueVideoId = videoId;
+    advancing = false;
+    away = false;
+  } else if (videoId !== currentQueueVideoId) {
+    away = true;
     setActive(false);
-    chrome.tabs.sendMessage(tubiTabId, { type: "INTERNAL_NAVIGATED_AWAY" }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { type: "INTERNAL_NAVIGATED_AWAY" }).catch(() => {});
     console.log("[TubiShift/bg] Navigated away →", url);
-    return;
-  }
-
-  if (currentQueueVideoId && videoId === currentQueueVideoId) {
+  } else if (away) {
     // Back on the queue episode — offer re-enable via content script
-    chrome.tabs.sendMessage(tubiTabId, { type: "INTERNAL_NAVIGATED_BACK" }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { type: "INTERNAL_NAVIGATED_BACK" }).catch(() => {});
     console.log("[TubiShift/bg] Back on queue episode →", videoId);
-    return;
   }
+}
 
-  if (currentQueueVideoId && videoId !== currentQueueVideoId) {
-    // On a different episode — still away
-    setActive(false);
-    chrome.tabs.sendMessage(tubiTabId, { type: "INTERNAL_NAVIGATED_AWAY" }).catch(() => {});
-    console.log("[TubiShift/bg] Navigated to different episode →", videoId);
-  }
-}, { url: [{ hostContains: "tubitv.com" }] });
+chrome.webNavigation.onHistoryStateUpdated.addListener(
+  (details) => trackPage(details.tabId, details.url),
+  { url: [{ hostContains: "tubitv.com" }] },
+);
 
 // ─── MESSAGE HANDLER ──────────────────────────────────────────────────────────
 
@@ -71,9 +70,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
 
-  if (msg.type === "LAUNCHED_FROM_APP") {
+  if (msg.type === "START_TRACKING") {
     tubiTabId = sender.tab?.id ?? null;
     currentQueueVideoId = msg.current_video_id ?? null;
+    advancing = false;
+    away = false;
     setActive(true).then(() => sendResponse({ ok: true }));
     return true;
   }
@@ -85,16 +86,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === "NAVIGATED_BACK") {
-    tubiTabId = sender.tab?.id ?? null;
-    setActive(true).then(() => sendResponse({ ok: true }));
-    return true;
+  if (msg.type === "PAGE_LOADED") {
+    trackPage(sender.tab?.id, msg.url);
+    sendResponse({ ok: true });
+    return;
   }
 
-  if (msg.type === "UPDATE_QUEUE_VIDEO_ID") {
-    currentQueueVideoId = msg.video_id ?? null;
+  if (msg.type === "ADVANCING") {
+    tubiTabId ??= sender.tab?.id;   // auto-advance was turned on in the popup
+    if (sender.tab?.id === tubiTabId) advancing = true;
     sendResponse({ ok: true });
-    return true;
+    return;
   }
 
   if (msg.type === "ADVANCE") {

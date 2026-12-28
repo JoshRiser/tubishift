@@ -4,10 +4,11 @@
  *
  * Responsibilities:
  *   - Detect launch via ?tubishift=1 and notify background
+ *   - Report every other page load to background
  *   - Relay INTERNAL_NAVIGATED_AWAY / INTERNAL_NAVIGATED_BACK messages
  *     from background.js to player.js via CustomEvents
  *
- * URL change tracking is handled entirely in background.js via
+ * In-page URL changes are tracked in background.js via
  * chrome.webNavigation.onHistoryStateUpdated — no pushState patching needed.
  */
 
@@ -20,21 +21,25 @@ function sendMsg(type, payload = {}) {
   });
 }
 
-// ─── LAUNCH DETECTION ─────────────────────────────────────────────────────────
+// ─── PAGE LOADS ───────────────────────────────────────────────────────────────
 
-async function checkLaunchParam() {
-  const params = new URLSearchParams(location.search);
-  if (!params.has("tubishift")) return;
-
-  // Get the current queue episode from the server so background can track it
-  const status = await sendMsg("CHECK_STATUS");
-  const currentVideoId = status?.current
-    ? String(status.current.content_id)
-    : null;
-
-  await sendMsg("LAUNCHED_FROM_APP", { current_video_id: currentVideoId });
-  console.log("[TubiShift/nav] Launched from app, queue video id:", currentVideoId);
+function onPageLoad() {
+  // Reloading or going back to the launch URL is not a new launch, so it must not undo "No" or the switch
+  const launched = new URLSearchParams(location.search).has("tubishift")
+    && performance.getEntriesByType("navigation")[0]?.type === "navigate";
+  if (launched) {
+    const videoId = location.pathname.match(/^\/tv-shows\/(\d+)/)?.[1];
+    sendMsg("START_TRACKING", { current_video_id: videoId });
+    console.log("[TubiShift/nav] Launched from app, queue video id:", videoId);
+  } else {
+    sendMsg("PAGE_LOADED", { url: location.href });
+  }
 }
+
+// Chrome can bring a page back from memory without loading it again
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) sendMsg("PAGE_LOADED", { url: location.href });
+});
 
 // ─── RELAY MESSAGES FROM BACKGROUND → PLAYER ─────────────────────────────────
 // background.js sends INTERNAL_* messages directly to the tab via
@@ -53,11 +58,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
 });
 
-// Expose so player.js can tell background when the queue video ID changes
+// Expose so player.js can turn tracking off
 window.__tubiShiftNav = {
-  updateQueueVideoId(id) {
-    sendMsg("UPDATE_QUEUE_VIDEO_ID", { video_id: String(id) });
-  },
   disableTracking() {
     sendMsg("STOP_TRACKING");
   },
@@ -65,7 +67,7 @@ window.__tubiShiftNav = {
 
 // ─── INIT ─────────────────────────────────────────────────────────────────────
 
-checkLaunchParam();
+onPageLoad();
 
 // ─── KEEPALIVE ────────────────────────────────────────────────────────────────
 // Service workers go inactive after ~30s of no activity. Pinging background.js

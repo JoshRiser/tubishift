@@ -36,7 +36,7 @@ tubishift/
 2. **Launch Channel** builds a randomized episode queue — episodes from each show are interleaved so shows rotate (e.g. S1E3 of show A → S2E7 of show B → S3E2 of show C → ...)
 3. The **Now Playing** tab shows the current episode with a direct link to open it on Tubi
 4. Clicking **Open on Tubi** launches the episode in a new tab and automatically enables auto-advance for that session
-5. The **Chrome extension** advances to the next episode in your queue when the current one ends, and disables itself if you navigate away from the episode
+5. The **Chrome extension** advances to the next episode in your queue when the current one ends, and disables itself if you navigate away from the episode. If you pick another episode in the dashboard while one is playing, it comes next
 6. Your queue position is saved to the database — close and reopen the app and it resumes exactly where you left off
 7. Adding a show or changing the episodes-per-show number reshuffles only the episodes still to come. Removing a show takes its episodes out of the queue
 
@@ -168,7 +168,7 @@ Flask app running on `localhost:5000`. Handles:
 | `/api/channel/queue` | GET | Load or build the episode queue |
 | `/api/channel/queue/reset` | POST | Discard saved queue (next launch builds fresh) |
 | `/api/channel/queue/position` | POST | Move to an episode picked in the dashboard |
-| `/api/channel/advance` | POST | Advance queue pointer, return next URL |
+| `/api/channel/advance` | POST | Move the queue to the episode to play next, return its URL |
 | `/api/channel/extension/status` | GET | Current queue position and active state |
 | `/api/channel/extension/active` | POST | Toggle auto-advance on/off |
 | `/api/channel/extension/get_credits_secs` | POST | Credits timestamp for current video |
@@ -222,7 +222,7 @@ SQLite with WAL mode. Three tables:
 | File | Purpose |
 |------|---------|
 | `manifest.json` | MV3 manifest — permissions for tubitv.com and localhost:5000 |
-| `navigate.js` | Runs at `document_idle` on all tubitv.com pages — detects launch from the TubiShift dashboard via `?tubishift=1`, and relays navigation events from `background.js` to `player.js` via CustomEvents |
-| `player.js` | Runs at `document_idle` on `tubitv.com/tv-shows/*` — watches `currentTime`, advances to the next queued episode at the stored credits timestamp, suppresses Tubi's autoplay overlay via CSS, and shows advance/end/re-enable banners |
-| `background.js` | Service worker — proxies API requests from content scripts to the local server, tracks the active Tubi tab, and uses `chrome.webNavigation.onHistoryStateUpdated` to detect SPA navigation and toggle auto-advance accordingly |
+| `navigate.js` | Runs at `document_idle` on all tubitv.com pages — detects launch from the TubiShift dashboard via `?tubishift=1`, reports page loads to `background.js`, and relays navigation events from `background.js` to `player.js` via CustomEvents |
+| `player.js` | Runs at `document_idle` on all tubitv.com pages — on episode pages it watches `currentTime`, advances to the next queued episode at the stored credits timestamp, suppresses Tubi's autoplay overlay via CSS, and shows advance/end/re-enable banners |
+| `background.js` | Service worker — proxies API requests from content scripts to the local server, tracks the active Tubi tab, and turns auto-advance off when that tab leaves its queue episode, whether in-page (`chrome.webNavigation.onHistoryStateUpdated`) or with a full page load |
 | `popup.html/js` | Toolbar popup showing live queue status (polls every second) and an on/off toggle |

@@ -484,8 +484,8 @@ def ext_set_active():
 @app.route("/api/channel/advance", methods=["POST"])
 def ext_advance():
     """
-    Called by content.js when a video ends.
-    Advances the queue pointer and returns the next episode URL.
+    Called by the extension when an episode reaches its credits.
+    Moves the queue to the episode to play next and returns its URL.
     """
     if not _ext["active"]:
         return jsonify({"status": "inactive"})
@@ -494,16 +494,13 @@ def ext_advance():
         return jsonify({"status": "no_queue"})
 
     body = request.get_json() or {}
-    current_video_id = str(body.get("current_video_id", ""))
+    current_video_id = str(body.get("current_video_id") or "")
 
-    # Find the current episode by video id if possible, otherwise just advance
-    if current_video_id:
-        for i, ep in enumerate(_ext["queue"]):
-            if str(ep.get("content_id", "")) == current_video_id:
-                _ext["index"] = i
-                break
-
-    next_index = _ext["index"] + 1
+    # If the tab is on another episode of the queue, the queue moved while it played (an episode
+    # was picked in the dashboard, for example). The current episode is then still to be watched.
+    moved = (current_video_id != _ext["queue"][_ext["index"]]["content_id"]
+             and any(ep["content_id"] == current_video_id for ep in _ext["queue"]))
+    next_index = _ext["index"] + (0 if moved else 1)
 
     if next_index >= len(_ext["queue"]):
         return jsonify({"status": "queue_ended"})

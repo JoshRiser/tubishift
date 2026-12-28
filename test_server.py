@@ -186,6 +186,13 @@ def test_reply_that_is_not_json_is_reported(client, monkeypatch):
     assert "unexpected reply" in search(client).json["error"]
 
 
+def advance(client, video_id):
+    """What the extension does when video_id reaches its credits. Returns the next episode's id."""
+    client.post("/api/channel/extension/active", json={"active": True}, **SITE)
+    data = client.post("/api/channel/advance", json={"current_video_id": video_id}, **SITE).json
+    return data["next_url"].rsplit("/", 1)[1] if data["status"] == "ok" else None
+
+
 # ─── ADDING SHOWS ─────────────────────────────────────────────────────────────
 
 def test_episode_without_credits_time_is_still_added(client, monkeypatch):
@@ -278,9 +285,25 @@ def test_picked_episode_is_saved_and_advance_continues_from_it(client, monkeypat
     queue = ids(get_queue(client)["queue"])
     assert play(client, queue[2]).json["position"] == 2
     assert get_queue(client)["position"] == 2
-    client.post("/api/channel/extension/active", json={"active": True}, **SITE)
-    assert client.post("/api/channel/advance", json={}, **SITE).json["next_url"].endswith(queue[3])
+    assert advance(client, queue[2]) == queue[3]
     assert play(client, "999").status_code == 404 and get_queue(client)["position"] == 3
+
+
+def test_episode_picked_while_another_one_plays_comes_next(client, monkeypatch):
+    add(client, monkeypatch, 1, episodes=6)
+    queue = ids(get_queue(client)["queue"])
+    for picked in (4, 0, 5):                             # forwards, backwards, the last one
+        play(client, queue[picked])
+        assert advance(client, queue[2]) == queue[picked]
+        assert get_queue(client)["position"] == picked
+    assert advance(client, queue[5]) is None             # the last one was watched: queue ended
+
+
+@pytest.mark.parametrize("video_id", ["999", None])     # not in the queue, not on an episode page
+def test_unknown_video_advances_the_queue_instead_of_repeating_it(client, monkeypatch, video_id):
+    add(client, monkeypatch, 1)
+    queue = ids(get_queue(client)["queue"])
+    assert [advance(client, video_id), advance(client, video_id)] == queue[1:3]
 
 
 # ─── WHO MAY CALL THE API ─────────────────────────────────────────────────────
