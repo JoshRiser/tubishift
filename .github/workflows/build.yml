@@ -26,6 +26,18 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-build.txt
 
+      - name: Check extension
+        run: python check_extension.py
+
+      # GitHub zips the folder, so the download is ready for "Load unpacked" once extracted
+      - name: Upload extension
+        uses: actions/upload-artifact@v7
+        with:
+          name: tubishift-extension-${{ github.sha }}
+          path: tubishift-extension/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Install dependencies
         run: python -m pip install -r requirements-build.txt
 

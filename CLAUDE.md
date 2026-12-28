@@ -6,15 +6,19 @@ See README.md for architecture, API routes and how the extension works.
 
 - `python build.py` creates `dist/TubiShift.exe`. It only works on Windows, because
   PyInstaller cannot cross-compile. On Linux or macOS it ends with a failure.
-- `.github/workflows/build.yml` runs `build.py` on a Windows runner for every branch push,
-  then runs `smoke_test.py` against the exe and uploads it as an artifact.
+- The extension has no build step. `python check_extension.py` works on any OS with Node.js and
+  checks the manifest, the files it lists, and the syntax of every script.
+- `.github/workflows/build.yml` runs on a Windows runner for every branch push. It checks the
+  extension, runs `build.py`, runs `smoke_test.py` against the exe, and uploads the exe and the
+  extension as separate artifacts.
 
 ## Before calling a feature done
 
 1. Push the branch.
 2. Wait for the Build run of the pushed commit and confirm that it passed:
    `gh api "repos/JoshRiser/tubishift/actions/runs?head_sha=$(git rev-parse HEAD)" --jq '.workflow_runs[] | {status, conclusion, html_url}'`
-3. If it failed, fix the cause. Do not weaken `build.py` or `smoke_test.py` to get a pass.
+3. If it failed, fix the cause. Do not weaken `build.py`, `smoke_test.py` or
+   `check_extension.py` to get a pass.
 
 A passing build proves that the app is packaged correctly, starts, and serves the dashboard
 and the extension. It does not test the queue logic, the Tubi scraper or the extension's

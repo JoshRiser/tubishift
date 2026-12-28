@@ -12,6 +12,7 @@ tubishift/
 ├── tray.py
 ├── build.py
 ├── smoke_test.py
+├── check_extension.py
 ├── requirements.txt
 ├── requirements-build.in
 ├── requirements-build.txt
@@ -109,7 +110,18 @@ To check that the result starts and serves the app, quit TubiShift if it's runni
 python smoke_test.py dist/TubiShift.exe
 ```
 
-**Automated builds:** every branch push runs the same two scripts on GitHub Actions (`.github/workflows/build.yml`). To get the `.exe`, open the run on the repo's **Actions** tab and download the `TubiShift-<commit>` artifact. Artifacts are kept for 14 days and need a GitHub login.
+The extension has no build step. To check it for missing files and syntax errors (needs Node.js):
+
+```bash
+python check_extension.py
+```
+
+**Automated builds:** every branch push runs these scripts on GitHub Actions (`.github/workflows/build.yml`). Open the run on the repo's **Actions** tab to download the results. Artifacts are kept for 14 days and need a GitHub login.
+
+| Artifact | Contents |
+|----------|----------|
+| `TubiShift-<commit>` | `TubiShift.exe`, with the extension bundled inside |
+| `tubishift-extension-<commit>` | The extension on its own. Extract it, then use **Load unpacked** on `chrome://extensions` |
 
 **What the build does:**
 
