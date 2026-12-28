@@ -50,6 +50,10 @@ def clean_previous_build():
 
 
 def main() -> int:
+    # Redirected output on Windows is usually cp1252. Without this, printing a
+    # path or symbol outside that code page would fail an otherwise good build.
+    sys.stdout.reconfigure(errors="backslashreplace")
+
     install_missing_dependencies()
     clean_previous_build()
 
@@ -80,8 +84,6 @@ def main() -> int:
         "tray.py",
     ]
 
-    # Printed text stays ASCII: redirected output on Windows is usually cp1252,
-    # where an emoji raises UnicodeEncodeError and fails a good build.
     print("Running PyInstaller...")
     print(" ".join(cmd), flush=True)
     result = subprocess.run(cmd, cwd=HERE)

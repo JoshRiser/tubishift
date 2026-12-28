@@ -9,6 +9,7 @@ so your own channel and cookies are not touched. Quit TubiShift first, because
 the test needs port 5000.
 """
 
+import ctypes
 import io
 import json
 import os
@@ -44,6 +45,24 @@ def port_in_use() -> bool:
     with socket.socket() as s:
         s.settimeout(1)
         return s.connect_ex(("127.0.0.1", 5000)) == 0
+
+
+def tray_window_exists() -> bool:
+    """Windows only: look for the hidden window that pystray creates for the icon."""
+    from ctypes import wintypes
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        name = ctypes.create_unicode_buffer(256)
+        ctypes.windll.user32.GetClassNameW(wintypes.HWND(hwnd), name, len(name))
+        # pystray names the class "<icon name><id>SystemTrayIcon"
+        if name.value.startswith("TubiShift") and name.value.endswith("SystemTrayIcon"):
+            found.append(hwnd)
+        return True
+
+    ctypes.windll.user32.EnumWindows(visit, 0)
+    return bool(found)
 
 
 def prepare_data_dir(home: Path, marker: str) -> dict:
@@ -116,6 +135,8 @@ def stop(proc: subprocess.Popen):
 def run(binary: Path):
     if port_in_use():
         raise SmokeTestError("port 5000 is already in use, quit TubiShift and try again")
+    if os.name == "nt" and tray_window_exists():
+        raise SmokeTestError("TubiShift is already running, quit it and try again")
 
     marker = f"smoke-{uuid.uuid4().hex}"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -131,15 +152,21 @@ def run(binary: Path):
             check_responses()
             time.sleep(TRAY_SETTLE_SECS)
             check_app_healthy(proc, log_path)
+            # tray.py keeps serving without an icon if pystray cannot be imported,
+            # which would leave users no way to open or quit the app
+            if os.name == "nt" and not tray_window_exists():
+                raise SmokeTestError("server is running but there is no tray icon")
         finally:
             stop(proc)
-            output = log_path.read_bytes().decode("utf-8", "replace")
             print("--- app output ---")
-            print(output.encode("ascii", "replace").decode() or "(none)")
+            print(log_path.read_bytes().decode("utf-8", "replace") or "(none)")
             print("------------------")
 
 
 def main() -> int:
+    # Redirected output on Windows is usually cp1252, which cannot print every character
+    sys.stdout.reconfigure(errors="backslashreplace")
+
     if len(sys.argv) != 2:
         print("Usage: python smoke_test.py <path to TubiShift binary>")
         return 2
